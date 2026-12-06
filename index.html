@@ -27,7 +27,9 @@
     html, body {
       margin: 0;
       padding: 0;
-      background: var(--bg);
+      background-color: #06090f;
+      background-image: radial-gradient(rgba(56, 189, 248, 0.10) 1px, transparent 1px);
+      background-size: 22px 22px;
       color: var(--ink);
       font-family: 'Inter', ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
       overflow-x: hidden;
@@ -38,9 +40,9 @@
       font-variant-numeric: tabular-nums;
     }
     .glass-panel {
-      background: linear-gradient(180deg, #111826 0%, #0d131f 100%);
-      border: 1px solid var(--line);
-      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.35);
+      background: linear-gradient(180deg, rgba(14, 21, 35, 0.96) 0%, rgba(9, 14, 24, 0.98) 100%);
+      border: 1px solid #1e2d47;
+      box-shadow: inset 0 1px 0 rgba(148, 163, 184, 0.08), 0 12px 30px rgba(0, 0, 0, 0.45);
     }
     .nav-active {
       background: #10b981 !important;
@@ -134,6 +136,7 @@
           <span>BLOCK <strong id="topBlockVal" class="text-emerald-400">#9,659,944</strong></span>
           <span>NEXT PAYOUT <strong id="topEpochCountdown" class="text-amber-300">214 blks (~42m)</strong></span>
           <span>SPOT <strong id="topSpotVal" class="text-cyan-300">0.01075 τ/ω</strong></span>
+          <span>ORACLE <strong id="topUsdVal" class="text-emerald-300">τ $147.60 · ω $1.59</strong></span>
           <span>POOL <strong id="topPoolVal" class="text-slate-200">14,549 τ · 1.35M ω</strong></span>
         </div>
         <div class="flex items-center gap-3 text-slate-400">
@@ -399,8 +402,11 @@
                    class="w-full rounded-lg bg-[#090d14] border border-slate-700 px-2.5 py-2 mono text-white" />
           </div>
           <div>
-            <label for="roiTaoUsd" class="block text-[11px] text-slate-400 mb-1">TAO Price ($)</label>
-            <input id="roiTaoUsd" type="number" min="20" max="5000" value="222"
+            <label for="roiTaoUsd" class="flex items-center justify-between text-[11px] text-slate-400 mb-1">
+              <span>TAO ($)</span>
+              <span id="taoOracleBadge" class="mono text-[9px] text-emerald-400 font-bold">● LIVE</span>
+            </label>
+            <input id="roiTaoUsd" type="number" min="20" max="5000" step="0.1" value="147.6"
                    class="w-full rounded-lg bg-[#090d14] border border-slate-700 px-2.5 py-2 mono text-white" />
           </div>
         </div>
@@ -592,6 +598,9 @@
         taoIn: BASELINE.taoIn,
         alphaIn: BASELINE.alphaIn,
         alphaOut: BASELINE.alphaOut,
+        taoUsd: 147.60,
+        taoUsdSource: 'Snapshot',
+        taoUsdManual: false,
         neurons: [],
         fleetsMap: {},
         pruneOrderMap: {},
@@ -698,11 +707,48 @@
         } catch (e) {}
       }
 
+      async function syncTaoUsdOracle() {
+        try {
+          const kr = await fetch('https://api.kraken.com/0/public/Ticker?pair=TAOUSD', { cache: 'no-store' }).catch(function () { return null; });
+          if (kr && kr.ok) {
+            const kj = await kr.json();
+            const pairObj = kj && kj.result && (kj.result.TAOUSD || kj.result.XTAOZUSD || Object.values(kj.result)[0]);
+            const px = pairObj && pairObj.c && parseFloat(pairObj.c[0]);
+            if (px && px > 5) {
+              state.taoUsd = px;
+              state.taoUsdSource = 'Kraken';
+              if (!state.taoUsdManual) {
+                document.getElementById('roiTaoUsd').value = px.toFixed(2);
+              }
+              const ob = document.getElementById('taoOracleBadge');
+              if (ob) ob.textContent = '● KRAKEN';
+              return;
+            }
+          }
+        } catch (e) {}
+        try {
+          const cg = await fetch('https://api.coingecko.com/api/v3/simple/price?ids=bittensor&vs_currencies=usd', { cache: 'no-store' }).catch(function () { return null; });
+          if (cg && cg.ok) {
+            const cj = await cg.json();
+            const px2 = cj && cj.bittensor && parseFloat(cj.bittensor.usd);
+            if (px2 && px2 > 5) {
+              state.taoUsd = px2;
+              state.taoUsdSource = 'CoinGecko';
+              if (!state.taoUsdManual) {
+                document.getElementById('roiTaoUsd').value = px2.toFixed(2);
+              }
+              const ob = document.getElementById('taoOracleBadge');
+              if (ob) ob.textContent = '● COINGECKO';
+            }
+          }
+        } catch (e) {}
+      }
+
       async function syncLiveFromFinney(showToastMsg) {
         const badge = document.getElementById('rpcStatusBadge');
         badge.textContent = '↻ SYNCING FINNEY…';
 
-        await syncValidatorFeed();
+        await Promise.all([syncValidatorFeed(), syncTaoUsdOracle()]);
         const hdr = await subtensorRpc('chain_getHeader', []);
         if (hdr && hdr.number) {
           state.block = parseInt(hdr.number, 16);
@@ -774,7 +820,10 @@
 
         badge.textContent = '● FINNEY #' + state.block.toLocaleString();
         refreshDashboardUI();
-        if (state.view === 'econ') updateSwapQuote();
+        if (state.view === 'econ') {
+          updateSwapQuote();
+          updateMinerRoiChart();
+        }
         if (showToastMsg) toast('Synced live Subnet 24 state at Finney block #' + state.block.toLocaleString());
       }
 
@@ -887,6 +936,11 @@
         document.getElementById('topBlockVal').textContent = '#' + state.block.toLocaleString();
         document.getElementById('topEpochCountdown').textContent = blksLeft + ' blks (~' + minsLeft + 'm)';
         document.getElementById('topSpotVal').textContent = spot.toFixed(5) + ' τ/ω';
+        const omegaUsd = spot * state.taoUsd;
+        const usdEl = document.getElementById('topUsdVal');
+        if (usdEl) {
+          usdEl.textContent = 'τ $' + state.taoUsd.toFixed(2) + ' · ω $' + omegaUsd.toFixed(2);
+        }
         document.getElementById('topPoolVal').textContent =
           Math.round(state.taoIn).toLocaleString() + ' τ · ' + (state.alphaIn / 1e6).toFixed(2) + 'M ω';
 
@@ -1320,9 +1374,17 @@
         const fBig = fleets[0];
         const fMed = fleets[Math.min(12, fleets.length - 1)];
 
+        const failedPool = state.neurons.filter(n => !n.vpermit && n.valStatus === 'failed' && n.valReasons && n.valReasons.length > 0);
+        const qualPool = state.neurons.filter(n => !n.vpermit && n.valStatus === 'qualified' && n.emDay > 2);
+        const fNode = failedPool[Math.floor(rnd() * Math.max(1, failedPool.length))] || { uid: 6, valReasons: ['CPU / RAM too slow', 'Disk check failed'], ck: '5CwEDyD…6atn' };
+        const qNode = qualPool[Math.floor(rnd() * Math.max(1, qualPool.length))] || topMiners[0];
+        const realReason = fNode.valReasons.join(' + ');
+        const decoyReason = realReason.includes('gVisor') ? 'Passing all benchmarks (Top 5% throughput)' : 'Validator permit holder (Exempt from QA)';
+        const vtCounts = (state.valTelemetry && state.valTelemetry.counts) || { qualified: 769, failed: 109 };
+
         state.quiz.questions = [
           {
-            q: 'A newcomer burns TAO to register on SN24 right now. Which of these two real live UIDs is closer to eviction?',
+            q: 'Live Finney Eviction Check: If a new miner registers right now, which of these two live SN24 seats gets pruned first?',
             opts: [
               { txt: 'UID #' + q1A.uid + ' (Incentive ' + q1A.inc + ' · ' + q1A.emDay.toFixed(2) + ' ω/d)', ok: true },
               { txt: 'UID #' + q1B.uid + ' (Incentive ' + q1B.inc + ' · ' + q1B.emDay.toFixed(2) + ' ω/d)', ok: false }
@@ -1330,7 +1392,23 @@
             exp: 'UID #' + q1A.uid + ' sits at Eviction Queue #' + state.pruneOrderMap[q1A.uid] + ', whereas UID #' + q1B.uid + ' ranks #' + q1B.minerRank + '.'
           },
           {
-            q: 'Which real SN24 Coldkey operator currently runs the larger server fleet on Subnet 24?',
+            q: 'Live Validator Hardware QA (`miner.ms.computer`): UID #' + fNode.uid + ' is currently marked FAILED. Which bottleneck flagged it?',
+            opts: [
+              { txt: realReason, ok: true },
+              { txt: decoyReason, ok: false }
+            ],
+            exp: 'Validator telemetry flagged UID #' + fNode.uid + ' (' + fNode.ck + ') for: ' + realReason + '.'
+          },
+          {
+            q: 'Live Seat Audit (' + vtCounts.qualified + ' Qualified vs ' + vtCounts.failed + ' Failed): Which live UID is currently passing all CPU, Disk, Network & gVisor checks?',
+            opts: [
+              { txt: 'UID #' + qNode.uid + ' (Coldkey ' + qNode.ck + ')', ok: true },
+              { txt: 'UID #' + fNode.uid + ' (Coldkey ' + fNode.ck + ')', ok: false }
+            ],
+            exp: 'UID #' + qNode.uid + ' is QUALIFIED (' + qNode.emDay.toFixed(2) + ' ω/day), while UID #' + fNode.uid + ' is failing validator QA.'
+          },
+          {
+            q: 'Live Fleet Intelligence: Which real SN24 Coldkey operator currently commands the larger server fleet?',
             opts: [
               { txt: 'Coldkey ' + fBig.ck, ok: true },
               { txt: 'Coldkey ' + fMed.ck, ok: false }
@@ -1338,28 +1416,12 @@
             exp: fBig.ck + ' operates ' + fBig.uids.length + ' active SN24 UIDs (' + fBig.dailyOmega.toFixed(1) + ' ω/day) vs ' + fMed.uids.length + ' UIDs.'
           },
           {
-            q: 'Under SN24’s verified on-chain emission split, what percentage of daily α emissions goes directly to Miners?',
+            q: 'Live Pool & Runtime Math: At ' + (state.taoIn / Math.max(1, state.alphaIn)).toFixed(5) + ' τ/ω and $' + state.taoUsd.toFixed(0) + '/TAO, what is the daily miner pool split & runtime bind rule?',
             opts: [
-              { txt: '33% Miners (49% Validators · 18% Owner)', ok: true },
-              { txt: '50% Miners (50% Validators · 0% Owner)', ok: false }
+              { txt: '33% Miners (~2,376 ω/d) · Containers bind 0.0.0.0:$PORT', ok: true },
+              { txt: '50% Miners (~3,600 ω/d) · Containers bind 127.0.0.1:3000', ok: false }
             ],
-            exp: 'Subnet 24 splits daily emissions 18% Owner, 49% Validators/Stakers, and 33% Miners (~2,376 ω/day).'
-          },
-          {
-            q: 'How often does Subnet 24 (`tempo = 360` blocks) evaluate weights and distribute miner payouts?',
-            opts: [
-              { txt: 'Every 360 blocks (~72 minutes · 20× per day)', ok: true },
-              { txt: 'Every 7,200 blocks (once every 24 hours)', ok: false }
-            ],
-            exp: 'At 12 seconds per Finney block, 360 blocks = 72 minutes per SN24 epoch.'
-          },
-          {
-            q: 'Under the `small-v1` runtime profile on ms.computer, how must an `oci-image-v1` container bind its HTTP server?',
-            opts: [
-              { txt: '0.0.0.0:$PORT and return HTTP 200 on GET / twice', ok: true },
-              { txt: '127.0.0.1:3000 with outbound WebSockets enabled', ok: false }
-            ],
-            exp: 'Containers must listen on 0.0.0.0:$PORT and pass two consecutive GET / -> 200 smoke checks under zero egress.'
+            exp: 'Miners earn 33% of 7,200 ω/day (~2,376 ω/day) and small-v1 containers must bind 0.0.0.0:$PORT.'
           }
         ];
 
@@ -1619,6 +1681,11 @@
           });
         });
 
+        document.getElementById('roiTaoUsd').addEventListener('input', () => {
+          state.taoUsdManual = true;
+          const ob = document.getElementById('taoOracleBadge');
+          if (ob) ob.textContent = '✎ CUSTOM';
+        });
         ['roiTierSelect', 'roiServerCost', 'roiTaoUsd'].forEach((id) => {
           document.getElementById(id).addEventListener('input', updateMinerRoiChart);
           document.getElementById(id).addEventListener('change', updateMinerRoiChart);
